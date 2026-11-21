@@ -209,16 +209,15 @@ final class CaptureStore: ObservableObject {
         undoStack.append(current); restore(next)
     }
     func copyImage() {
-        guard let rendered else { return }
-        guard let png = ImageRenderer.png(rendered) else { error = "Could not copy the captured image."; return }
+        notice = writeImageToClipboard() ? "Screenshot copied to clipboard" : "Couldn’t copy the image. Use Export to save a file."
+    }
+    private func writeImageToClipboard() -> Bool {
+        guard let rendered, let png = ImageRenderer.png(rendered) else { return false }
         let tiff = rendered.tiffRepresentation
         pasteboard.declareTypes(tiff == nil ? [.png] : [.png, .tiff], owner: nil)
-        guard pasteboard.setData(png, forType: .png) else {
-            error = "The clipboard is currently unavailable."
-            return
-        }
+        guard pasteboard.setData(png, forType: .png) else { return false }
         if let tiff { pasteboard.setData(tiff, forType: .tiff) }
-        notice = "Screenshot copied to clipboard"
+        return true
     }
     func export() {
         guard let selected else { return }
@@ -281,7 +280,9 @@ final class CaptureStore: ObservableObject {
         revision += 1; persist()
     }
     func didCapture() {
-        copyImage()
+        notice = writeImageToClipboard()
+            ? "Screenshot copied to clipboard"
+            : "Screenshot saved to the library. Couldn’t copy it to the clipboard."
         if preferences.openEditorAfterCapture { onShow?() } else { onCapture?() }
     }
     func rename(_ title: String) {

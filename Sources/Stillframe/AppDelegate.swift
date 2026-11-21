@@ -270,7 +270,7 @@ private struct QuickAccessView: View {
                 Button(action: pin) { Image(systemName: "pin") }.help("Pin screenshot")
             }
             Button("Extend with Scrolling…", action: extend).help("Continue this screenshot down the page")
-            Text("Copied to clipboard · Drag to share").font(.caption).foregroundStyle(.secondary)
+            Text(store.notice ?? "Drag to share").font(.caption).foregroundStyle(.secondary)
         }.padding(16)
     }
 }
