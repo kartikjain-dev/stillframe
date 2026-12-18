@@ -1,5 +1,3 @@
-# Repository ownership: all files require review by the repository owner.
-* @bufferBrew
-
-# Changes to review ownership also require owner review.
-/.github/CODEOWNERS @bufferBrew
+# Repository ownership: the repository owner reviews every change, including
+# changes to this file.
+* @kartikjain-dev
