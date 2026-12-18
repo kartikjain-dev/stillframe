@@ -1,3 +1,3 @@
-# Repository ownership: the repository owner reviews every change, including
-# changes to this file.
+# Repository ownership: GitHub requests the owner's review on every change,
+# including changes to this file. Branch protection decides whether it is required.
 * @kartikjain-dev

@@ -56,7 +56,7 @@ final class CaptureStore: ObservableObject {
                 historyWriteBlocked = !kept
                 problems.append("Could not load capture history: \(error.localizedDescription)"
                     + (kept ? " The unreadable file was kept as \(backup.lastPathComponent)."
-                            : " It could not be moved aside, so Stillframe will not save history over it until you move or repair history.json."))
+                            : " It could not be moved aside, so Stillframe will not save history over it. " + Self.blockedHistoryAdvice))
             }
         }
         if !problems.isEmpty { self.error = problems.joined(separator: "\n\n") }
@@ -95,9 +95,11 @@ final class CaptureStore: ObservableObject {
         image = selected.flatMap { $0.kind == "image" ? NSImage(contentsOf: url(for: $0)) : nil }
         undoStack.removeAll(); redoStack.removeAll(); revision += 1
     }
+    /// While history is blocked, captures, recordings and edits are kept only for this session.
+    static let blockedHistoryAdvice = "Captures and recordings are still saved as files in the Stillframe folder, but they and any edits leave the library when you quit. Move or repair history.json, then reopen Stillframe."
     func persist() {
         guard !historyWriteBlocked else {
-            error = "Capture history was not saved, to keep the unreadable history.json. Move or repair it, then reopen Stillframe."
+            error = "Capture history was not saved, to keep the unreadable history.json. " + Self.blockedHistoryAdvice
             return
         }
         do { try JSONEncoder().encode(items).write(to: root.appendingPathComponent("history.json"), options: .atomic) }
