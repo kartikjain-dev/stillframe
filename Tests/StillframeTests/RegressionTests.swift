@@ -86,13 +86,17 @@ final class RegressionTests: XCTestCase {
         }
 
         let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage(), title: "Real capture"))
         let settings = try JSONEncoder().encode(store.preferences)
         try settings.write(to: root.appendingPathComponent("preferences.json"))
-        let hostile = CaptureItem(title: "Edited by hand", filename: "preferences.json")
-        store.items = [hostile]; store.select(hostile.id)
-        store.removeSelected()
-        XCTAssertNil(store.error)
-        XCTAssertTrue(store.items.isEmpty)
+        for reserved in ["history.json", "preferences.json"] {
+            let hostile = CaptureItem(title: "Edited by hand", filename: reserved)
+            store.items.append(hostile); store.select(hostile.id)
+            store.removeSelected()
+            XCTAssertNil(store.error, reserved)
+        }
+        XCTAssertEqual(CaptureStore(root: root).items.map(\.title), ["Real capture"],
+                       "Deleting a hand-edited entry removed the capture history")
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("preferences.json")), settings,
                        "Deleting a hand-edited entry removed Stillframe's settings")
     }

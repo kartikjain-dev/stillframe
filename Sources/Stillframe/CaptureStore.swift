@@ -95,8 +95,8 @@ final class CaptureStore: ObservableObject {
         image = selected.flatMap { $0.kind == "image" ? NSImage(contentsOf: url(for: $0)) : nil }
         undoStack.removeAll(); redoStack.removeAll(); revision += 1
     }
-    /// While history is blocked, captures still work but are listed only for this session.
-    static let blockedHistoryAdvice = "New captures are copied and their files stay in the Stillframe folder, but they leave the library when you quit. Move or repair history.json, then reopen Stillframe."
+    /// While history is blocked, captures, recordings and edits are kept only for this session.
+    static let blockedHistoryAdvice = "Captures and recordings are still saved as files in the Stillframe folder, but they and any edits leave the library when you quit. Move or repair history.json, then reopen Stillframe."
     func persist() {
         guard !historyWriteBlocked else {
             error = "Capture history was not saved, to keep the unreadable history.json. " + Self.blockedHistoryAdvice
