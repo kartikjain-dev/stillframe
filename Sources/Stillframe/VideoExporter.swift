@@ -22,7 +22,7 @@ enum MediaExportError: LocalizedError {
         case .unsupported: return "This video cannot be exported. Try a different recording."
         case .gifTooLong: return "Choose a clip of 30 seconds or less for GIF export."
         case .invalidGIFSettings: return "Choose 5, 10, or 15 fps and a size between 240 and 1080 pixels."
-        case .overwriteSource: return "Choose a different destination to preserve the original recording."
+        case .overwriteSource: return "Choose a different destination to preserve the original capture."
         }
     }
 }
