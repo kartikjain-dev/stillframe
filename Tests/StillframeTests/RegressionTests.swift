@@ -91,6 +91,9 @@ final class RegressionTests: XCTestCase {
         try settings.write(to: root.appendingPathComponent("preferences.json"))
         for reserved in ["history.json", "preferences.json"] {
             let hostile = CaptureItem(title: "Edited by hand", filename: reserved)
+            // Saving after the delete rewrites history.json, so check where the entry points directly.
+            XCTAssertNotEqual(store.url(for: hostile).standardizedFileURL,
+                              root.appendingPathComponent(reserved).standardizedFileURL, reserved)
             store.items.append(hostile); store.select(hostile.id)
             store.removeSelected()
             XCTAssertNil(store.error, reserved)
