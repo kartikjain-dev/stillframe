@@ -88,9 +88,9 @@ The suite (`Tests/StillframeTests`) covers the non-interactive core:
 
 Live screen capture, recording, global hotkeys and the SwiftUI/AppKit views need macOS permissions and user interaction, so they are not covered by automated tests; check them manually after changing those areas. The clipboard and video tests need the system pasteboard and the H.264 encoder, so run the suite from a logged-in macOS session.
 
-## Continuous integration
+## Checks before merging
 
-`.github/workflows/ci.yml` runs on pushes to `main`, pull requests and manual dispatch, on a GitHub-hosted `macos-15` runner. It runs the test suite with compiler warnings treated as errors, publishes a line-coverage table to the job summary, and builds, verifies and lints the release `Stillframe.app` bundle. Documentation-only changes are skipped, superseded runs are cancelled, and the workflow uses a read-only token with a commit-pinned checkout action. Hosted runners are free for public repositories; on a private repository, macOS minutes count against the plan's Actions quota.
+Checks run locally, not on GitHub Actions. Before merging, run `./test.sh -Xswiftc -warnings-as-errors` and `./build.sh`, then `codesign --verify --strict Stillframe.app` and `plutil -lint Stillframe.app/Contents/Info.plist`.
 
 ## Troubleshooting
 
