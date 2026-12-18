@@ -70,9 +70,14 @@ final class RegressionTests: XCTestCase {
         let message = try XCTUnwrap(store.error)
         XCTAssertTrue(message.contains("could not be moved aside"), message)
 
-        store.add(image: solidImage(), title: "After failed recovery")
+        XCTAssertTrue(message.contains("leave the library when you quit"), message)
+
+        // The capture still works for this session and its file is kept, but the user is told it is not remembered.
+        XCTAssertTrue(store.add(image: solidImage(), title: "After failed recovery"))
         XCTAssertEqual(try Data(contentsOf: manifest), corrupt, "The unreadable history was overwritten")
-        XCTAssertTrue(try XCTUnwrap(store.error).contains("was not saved"))
+        let saveMessage = try XCTUnwrap(store.error)
+        XCTAssertTrue(saveMessage.contains("was not saved") && saveMessage.contains("leave the library when you quit"), saveMessage)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.url(for: try XCTUnwrap(store.selected)).path))
     }
 
     @MainActor func testLibraryEntriesCannotNameStillframesOwnFiles() throws {
@@ -81,12 +86,15 @@ final class RegressionTests: XCTestCase {
         }
 
         let store = CaptureStore(root: root)
-        XCTAssertTrue(store.add(image: solidImage(), title: "Real capture"))
-        let hostile = CaptureItem(title: "Edited by hand", filename: "history.json")
-        store.items.append(hostile); store.select(hostile.id)
+        let settings = try JSONEncoder().encode(store.preferences)
+        try settings.write(to: root.appendingPathComponent("preferences.json"))
+        let hostile = CaptureItem(title: "Edited by hand", filename: "preferences.json")
+        store.items = [hostile]; store.select(hostile.id)
         store.removeSelected()
         XCTAssertNil(store.error)
-        XCTAssertEqual(CaptureStore(root: root).items.map(\.title), ["Real capture"])
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("preferences.json")), settings,
+                       "Deleting a hand-edited entry removed Stillframe's settings")
     }
 
     @MainActor func testDanglingSymlinkIsRemovedWithItsEntry() throws {

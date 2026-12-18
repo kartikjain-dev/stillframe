@@ -62,7 +62,7 @@ The first capture or recording requires **System Settings → Privacy & Security
 
 `~/Library/Application Support/Stillframe/history.json` stores capture metadata and editable annotations. PNG/MP4 files are alongside it. Files are local and unencrypted. The original screenshot remains available for editing: **redaction removes source pixels in flattened copies/exports, but does not erase the original from your capture library.** Delete the capture to remove its library source. Cropping replaces the library image; the current session can undo it. Undo history is not persisted between launches. `preferences.json` stores settings, including global shortcut bindings and default background assets. Existing capture history remains compatible with 0.1.0.
 
-If `history.json` cannot be read, Stillframe reports the problem and moves the file aside as `history.corrupt-<id>.json` in the same folder before saving anything new, so the original metadata is never overwritten. Library entries always refer to files directly inside this folder.
+If `history.json` cannot be read, Stillframe reports the problem and moves the file aside as `history.corrupt-<id>.json` in the same folder before saving anything new, so the original metadata is never overwritten. If the file cannot be moved, Stillframe stops saving history instead: new captures are still copied and their files kept in the folder, but they leave the library when you quit. Library entries always refer to files directly inside this folder.
 
 ## Scope
 
