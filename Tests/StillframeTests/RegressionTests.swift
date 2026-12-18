@@ -57,6 +57,50 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(reopened.items.map(\.title), ["After recovery"])
     }
 
+    @MainActor func testCorruptHistoryThatCannotBeMovedAsideIsNotOverwritten() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let manifest = root.appendingPathComponent("history.json")
+        let corrupt = Data("{ not json".utf8)
+        try corrupt.write(to: manifest)
+
+        // A read-only folder makes the move aside fail; restore write access before the next capture.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        let store = CaptureStore(root: root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        let message = try XCTUnwrap(store.error)
+        XCTAssertTrue(message.contains("could not be moved aside"), message)
+
+        store.add(image: solidImage(), title: "After failed recovery")
+        XCTAssertEqual(try Data(contentsOf: manifest), corrupt, "The unreadable history was overwritten")
+        XCTAssertTrue(try XCTUnwrap(store.error).contains("was not saved"))
+    }
+
+    @MainActor func testLibraryEntriesCannotNameStillframesOwnFiles() throws {
+        for reserved in ["history.json", "preferences.json", "History.JSON", "history.corrupt-1234.json", "../history.json"] {
+            XCTAssertEqual(CaptureStore.libraryFilename(reserved), ".stillframe-invalid-filename", reserved)
+        }
+
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage(), title: "Real capture"))
+        let hostile = CaptureItem(title: "Edited by hand", filename: "history.json")
+        store.items.append(hostile); store.select(hostile.id)
+        store.removeSelected()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(CaptureStore(root: root).items.map(\.title), ["Real capture"])
+    }
+
+    @MainActor func testDanglingSymlinkIsRemovedWithItsEntry() throws {
+        let store = CaptureStore(root: root)
+        let link = root.appendingPathComponent("dangling.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("missing-\(UUID().uuidString).png"))
+        let item = CaptureItem(title: "Dangling", filename: link.lastPathComponent)
+        store.items = [item]; store.select(item.id)
+        store.removeSelected()
+        XCTAssertNil(store.error)
+        XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path), "The dangling link was left behind")
+        XCTAssertTrue(store.items.isEmpty)
+    }
+
     @MainActor func testSettingsAndHistoryLoadFailuresAreBothReported() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data("bad".utf8).write(to: root.appendingPathComponent("preferences.json"))

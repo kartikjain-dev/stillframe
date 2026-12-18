@@ -27,6 +27,8 @@ final class CaptureStore: ObservableObject {
     private var regionPicker: RegionPicker?
     private var undoStack: [EditSnapshot] = []
     private var redoStack: [EditSnapshot] = []
+    /// Set when an unreadable history.json could not be moved aside: writing would destroy it.
+    private var historyWriteBlocked = false
     var onCapture: (() -> Void)?
     var onBeforeCapture: (() -> Void)?
     var onShow: (() -> Void)?
@@ -51,8 +53,10 @@ final class CaptureStore: ObservableObject {
                 // The next save would overwrite the unreadable manifest, so keep it aside for recovery.
                 let backup = self.root.appendingPathComponent("history.corrupt-\(UUID().uuidString).json")
                 let kept = (try? FileManager.default.moveItem(at: manifest, to: backup)) != nil
+                historyWriteBlocked = !kept
                 problems.append("Could not load capture history: \(error.localizedDescription)"
-                    + (kept ? " The unreadable file was kept as \(backup.lastPathComponent)." : ""))
+                    + (kept ? " The unreadable file was kept as \(backup.lastPathComponent)."
+                            : " It could not be moved aside, so Stillframe will not save history over it until you move or repair history.json."))
             }
         }
         if !problems.isEmpty { self.error = problems.joined(separator: "\n\n") }
@@ -74,11 +78,14 @@ final class CaptureStore: ObservableObject {
         // Existing annotations/redactions become pixels; a decorative backdrop is excluded.
         return NSImage(data: data)
     }
-    /// Library files always live directly inside `root`, even if history.json was edited by hand.
+    /// Library files always live directly inside `root`, even if history.json was edited by hand,
+    /// and never name Stillframe's own bookkeeping files.
     func url(for item: CaptureItem) -> URL { root.appendingPathComponent(Self.libraryFilename(item.filename)) }
     nonisolated static func libraryFilename(_ name: String) -> String {
         let last = (name as NSString).lastPathComponent
-        return ["", ".", "..", "/"].contains(last) ? ".stillframe-invalid-filename" : last
+        let reserved = ["", ".", "..", "/", "history.json", "preferences.json"].contains(last.lowercased())
+            || last.lowercased().hasPrefix("history.corrupt-")
+        return reserved ? ".stillframe-invalid-filename" : last
     }
     func makeURL(extension ext: String) -> URL { root.appendingPathComponent("\(UUID().uuidString).\(ext)") }
 
@@ -89,6 +96,10 @@ final class CaptureStore: ObservableObject {
         undoStack.removeAll(); redoStack.removeAll(); revision += 1
     }
     func persist() {
+        guard !historyWriteBlocked else {
+            error = "Capture history was not saved, to keep the unreadable history.json. Move or repair it, then reopen Stillframe."
+            return
+        }
         do { try JSONEncoder().encode(items).write(to: root.appendingPathComponent("history.json"), options: .atomic) }
         catch { self.error = "Could not save capture history: \(error.localizedDescription)" }
     }
@@ -213,11 +224,12 @@ final class CaptureStore: ObservableObject {
         panel.allowedContentTypes = selected.kind == "video" ? [.mpeg4Movie] : (preferences.imageFormat == "jpg" ? [.jpeg, .png] : [.png, .jpeg])
         panel.nameFieldStringValue = selected.title + (selected.kind == "video" ? ".mp4" : "." + preferences.imageFormat)
         guard panel.runModal() == .OK, let target = panel.url else { return }
+        // Exporting over the library's own file would replace the original (and, for images, flatten its edits).
+        if target.standardizedFileURL.resolvingSymlinksInPath() == url(for: selected).standardizedFileURL.resolvingSymlinksInPath() {
+            error = MediaExportError.overwriteSource.errorDescription; return
+        }
         do {
             if selected.kind == "video" {
-                if target.standardizedFileURL.resolvingSymlinksInPath() == url(for: selected).standardizedFileURL.resolvingSymlinksInPath() {
-                    error = MediaExportError.overwriteSource.errorDescription; return
-                }
                 // Data.write(.atomic) supports replacing an existing file selected in NSSavePanel.
                 try Data(contentsOf: url(for: selected), options: .mappedIfSafe).write(to: target, options: .atomic)
             } else {
@@ -249,7 +261,8 @@ final class CaptureStore: ObservableObject {
         guard let selected else { return }
         let file = url(for: selected)
         // A file already removed outside Stillframe must not leave an undeletable library entry.
-        if FileManager.default.fileExists(atPath: file.path) {
+        // attributesOfItem does not follow symlinks, so a dangling link is still removed.
+        if (try? FileManager.default.attributesOfItem(atPath: file.path)) != nil {
             do { try FileManager.default.removeItem(at: file) }
             catch { self.error = error.localizedDescription; return }
         }
