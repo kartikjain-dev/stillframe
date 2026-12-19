@@ -78,11 +78,14 @@ struct MainView: View {
         HStack(spacing: Layout.gap * 2) {
             Label("Stillframe", systemImage: "viewfinder").font(.title3.bold())
             Divider().frame(height: 24)
-            Button { store.capture(.area) } label: { Label("Area", systemImage: "selection.pin.in.out") }.help("Capture an area · " + shortcut(1))
-            Button { store.capture(.window) } label: { Label("Window", systemImage: "macwindow") }
-            Button { store.capture(.screen) } label: { Label("Screen", systemImage: "display") }.help("Capture main display · " + shortcut(2))
-            Button(action: startScrolling) { Label("Scroll", systemImage: "scroll") }
-                .help("Capture a full browser page, Word document, or other scrolling region")
+            // Like the menu and shortcuts, captures wait until a recording has stopped.
+            Group {
+                Button { store.capture(.area) } label: { Label("Area", systemImage: "selection.pin.in.out") }.help("Capture an area · " + shortcut(1))
+                Button { store.capture(.window) } label: { Label("Window", systemImage: "macwindow") }
+                Button { store.capture(.screen) } label: { Label("Screen", systemImage: "display") }.help("Capture main display · " + shortcut(2))
+                Button(action: startScrolling) { Label("Scroll", systemImage: "scroll") }
+                    .help("Capture a full browser page, Word document, or other scrolling region")
+            }.disabled(recorder.isRecording || recorder.isBusy)
             Menu {
                 Picker("Capture delay", selection: $store.delay) {
                     Text("No delay").tag(0); Text("3 seconds").tag(3); Text("5 seconds").tag(5); Text("10 seconds").tag(10)

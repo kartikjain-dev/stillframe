@@ -9,15 +9,25 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCS
     @Published var startedAt: Date?
     private var stream: SCStream?
     private var output: SCRecordingOutput?
-    private var destination: URL?
+    /// The file being recorded, inside the library folder.
+    var destination: URL?
+    /// How long a start or stop may wait for macOS before the recorder gives up on it.
+    var startTimeout: Duration = .seconds(15)
+    var stopTimeout: Duration = .seconds(60)
+    private var watchdog: Task<Void, Never>?
+    /// Changes whenever the recorder resets, so a start that was given up on cannot carry on.
+    private var generation = 0
     var onFinish: ((URL) -> Void)?
     var onError: ((String) -> Void)?
 
     func start(to url: URL, systemAudio: Bool, fps: Int = 30, maxWidth: Int = 3840) async {
         guard !isBusy, !isRecording else { return }
         isBusy = true
+        armWatchdog(stopping: false)
+        let mine = generation
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard generation == mine else { return }
             guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
                 throw NSError(domain: "Stillframe", code: 1, userInfo: [NSLocalizedDescriptionKey: "No display is available."])
             }
@@ -40,24 +50,70 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCS
             try capture.addRecordingOutput(recording)
             destination = url; output = recording; stream = capture
             try await capture.startCapture()
+            // A timeout during startCapture already reported the failure: stop this late stream.
+            guard generation == mine else {
+                try? await capture.stopCapture(); try? FileManager.default.removeItem(at: url); return
+            }
             // Remain busy until the recording delegate confirms that writing started.
         } catch {
-            reset()
-            onError?("Could not start recording. Allow Stillframe in System Settings → Privacy & Security → Screen & System Audio Recording.\n\n\(error.localizedDescription)")
+            guard generation == mine else { return }
+            end(failure: "Could not start recording. Allow Stillframe in System Settings → Privacy & Security → Screen & System Audio Recording.\n\n\(error.localizedDescription)")
         }
     }
 
     func stop() async {
         guard let stream, !isBusy else { return }
         isBusy = true
+        armWatchdog(stopping: true)
+        let mine = generation
         do { try await stream.stopCapture() }
-        catch { reset(); onError?(error.localizedDescription) }
+        catch {
+            guard generation == mine else { return }
+            end(failure: "The recording could not be stopped cleanly: \(error.localizedDescription)")
+        }
+    }
+
+    /// Gives up on a start or stop that macOS never confirms, so the recorder cannot stay busy for good.
+    func armWatchdog(stopping: Bool) {
+        watchdog?.cancel()
+        let timeout = stopping ? stopTimeout : startTimeout
+        watchdog = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, let self, self.isBusy else { return }
+            self.watchdog = nil
+            let active = self.stream
+            self.end(failure: stopping
+                ? "macOS did not confirm that the recording finished saving."
+                : "Recording did not start. Check Stillframe’s Screen & System Audio Recording permission in System Settings, then try again.")
+            try? await active?.stopCapture()
+        }
+    }
+
+    /// Ends a recording that failed or was never confirmed. Footage already written is kept and
+    /// added to the library, since it may be all the user has; an empty or missing file is deleted.
+    func end(failure message: String) {
+        let url = destination
+        let kept = url.map(Self.hasContent) ?? false
+        if let url, !kept { try? FileManager.default.removeItem(at: url) }
+        reset()
+        if kept, let url {
+            onFinish?(url)
+            onError?(message + "\n\nWhat was recorded was added to the library, but it may be incomplete.")
+        } else { onError?(message) }
+    }
+    nonisolated static func hasContent(_ url: URL) -> Bool {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0) > 0
+    }
+
+    func confirmStarted() {
+        watchdog?.cancel(); watchdog = nil
+        isRecording = true; isBusy = false; startedAt = Date()
     }
 
     nonisolated func recordingOutputDidStartRecording(_ recordingOutput: SCRecordingOutput) {
         Task { @MainActor in
             guard self.output === recordingOutput else { return }
-            self.isRecording = true; self.isBusy = false; self.startedAt = Date()
+            self.confirmStarted()
         }
     }
     nonisolated func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
@@ -72,15 +128,14 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCS
         Task { @MainActor in
             guard self.output === recordingOutput else { return }
             let active = self.stream
-            self.reset()
+            self.end(failure: error.localizedDescription)
             try? await active?.stopCapture()
-            self.onError?(error.localizedDescription)
         }
     }
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor in
             guard self.stream === stream else { return }
-            self.reset(); self.onError?(error.localizedDescription)
+            self.end(failure: error.localizedDescription)
         }
     }
     /// Even dimensions within the 16:9 box of `maxWidth` (H.264 limits), preserving the display aspect ratio.
@@ -92,7 +147,8 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCS
     /// Only the frame rates offered in Settings are honoured; anything else falls back to 30 fps.
     nonisolated static func frameRate(_ fps: Int) -> Int32 { Int32([15, 30, 60].contains(fps) ? fps : 30) }
 
-    private func reset() {
+    func reset() {
+        watchdog?.cancel(); watchdog = nil; generation += 1
         stream = nil; output = nil; destination = nil
         isRecording = false; isBusy = false; startedAt = nil
     }
