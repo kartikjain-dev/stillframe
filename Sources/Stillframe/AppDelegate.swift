@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scrolling.onFinish = { [weak self] image, rect in
             guard let self else { return }
             self.store.isCapturing = false
-            if self.store.add(image: image, title: "Scrolling capture", captureRect: rect) { self.store.didCapture() }
+            if self.store.add(image: image, title: "Scrolling capture", captureRect: rect) { self.store.didCapture() } else { self.showWindow() }
         }
         createMenus()
         hotKeys.onTrigger = { [weak self] id in
