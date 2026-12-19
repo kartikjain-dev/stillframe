@@ -23,11 +23,12 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCS
     func start(to url: URL, systemAudio: Bool, fps: Int = 30, maxWidth: Int = 3840) async {
         guard !isBusy, !isRecording else { return }
         isBusy = true
-        armWatchdog(stopping: false)
         let mine = generation
         do {
+            // This can wait on the first-run permission prompt, so the timeout starts after it.
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard generation == mine else { return }
+            armWatchdog(stopping: false)
             guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
                 throw NSError(domain: "Stillframe", code: 1, userInfo: [NSLocalizedDescriptionKey: "No display is available."])
             }
@@ -70,6 +71,7 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCS
         catch {
             guard generation == mine else { return }
             end(failure: "The recording could not be stopped cleanly: \(error.localizedDescription)")
+            try? await stream.stopCapture()
         }
     }
 
@@ -89,11 +91,12 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCS
         }
     }
 
-    /// Ends a recording that failed or was never confirmed. Footage already written is kept and
-    /// added to the library, since it may be all the user has; an empty or missing file is deleted.
+    /// Ends a recording that failed or was never confirmed. Once recording had started, footage
+    /// already written is kept and added to the library, since it may be all the user has;
+    /// otherwise the file is deleted so nothing is left behind.
     func end(failure message: String) {
         let url = destination
-        let kept = url.map(Self.hasContent) ?? false
+        let kept = isRecording && (url.map(Self.hasContent) ?? false)
         if let url, !kept { try? FileManager.default.removeItem(at: url) }
         reset()
         if kept, let url {
@@ -127,9 +130,10 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCS
     nonisolated func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
         Task { @MainActor in
             guard self.output === recordingOutput else { return }
-            let active = self.stream
+            // Stop first, so the file is as complete as it can be before it reaches the library.
+            try? await self.stream?.stopCapture()
+            guard self.output === recordingOutput else { return }
             self.end(failure: error.localizedDescription)
-            try? await active?.stopCapture()
         }
     }
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {

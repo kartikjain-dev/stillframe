@@ -81,10 +81,16 @@ final class RecorderStateTests: XCTestCase {
         XCTAssertEqual(kept.errors.count, 1)
         XCTAssertFalse(failing.isBusy)
 
-        let (empty, nothing, dropped) = try busyRecorder(file: "empty.mp4", content: "", recording: false)
-        empty.end(failure: "Could not start.")
+        let (empty, nothing, dropped) = try busyRecorder(file: "empty.mp4", content: "", recording: true)
+        empty.end(failure: "Nothing written.")
         XCTAssertFalse(FileManager.default.fileExists(atPath: nothing.path))
         XCTAssertTrue(dropped.finished.isEmpty)
-        XCTAssertEqual(dropped.errors, ["Could not start."])
+        XCTAssertEqual(dropped.errors, ["Nothing written."])
+
+        // A start that never began recording leaves nothing behind, even if a header was written.
+        let (unstarted, header, none) = try busyRecorder(file: "header.mp4", content: "ftyp", recording: false)
+        unstarted.end(failure: "Could not start.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: header.path))
+        XCTAssertTrue(none.finished.isEmpty)
     }
 }
