@@ -25,6 +25,8 @@ open Stillframe.app
 
 The build assembles and ad-hoc signs a local `Stillframe.app` in this directory. Drag the app to Applications yourself if desired. Rebuilding an ad-hoc signed app may require regranting screen permission.
 
+To keep the same signing identity across rebuilds, set `STILLFRAME_SIGNING_IDENTITY` to an installed Apple Development or Developer ID Application certificate when running `./build.sh`. After switching identities, grant access to the new build once.
+
 ## Use
 
 - **Area / Window / Screen:** select a region, a window, or the main display. Every completed screenshot is automatically copied to the clipboard as PNG and TIFF, as well as saved in your library. Area selection supports Return for the whole display. Escape cancels interactive capture. Timer offers 3, 5, or 10 seconds to prepare your capture.
@@ -42,7 +44,7 @@ The build assembles and ad-hoc signs a local `Stillframe.app` in this directory.
 
 ## Scrolling capture
 
-Choose **Scroll**, then drag a rectangle around the scrolling content. Stillframe takes the first frame automatically. Choose **Scroll & Capture** to scroll the selected window down and stitch in the next section. Repeat until you have what you need, then choose **Finish** to save and copy the combined image. **Cancel** discards the session.
+To capture a full browser page or Microsoft Word document, go to the top first. Choose **Scroll**, then drag a rectangle around the visible content, leaving out browser controls, Word's ribbon, and scrollbars. Stillframe takes the first frame automatically. Choose **Capture to End** to keep scrolling and stitching until no more movement is detected, or choose **Scroll & Capture** to add one section at a time. **Stop Scrolling** pauses automatic capture. Check that the source reached the bottom, then choose **Finish** to save and copy the combined image. **Cancel** discards the session.
 
 To continue a screenshot you just took, choose **Extend with Scrolling** from its capture overlay, **Extend…** in the editor, or the library's right-click menu. New area/fullscreen captures remember their region, so extension reuses it automatically. Older, window, imported or cropped screenshots ask you to select the original region again (Return selects the full display). The original screenshot becomes frame 1. Press **Control–Command–Shift–6** to scroll and capture the next section, and **Control–Command–Shift–Return** to finish and copy. Existing annotations/redactions are flattened into the seed and preserved; decorative backgrounds are excluded from matching. The original library item is retained.
 
@@ -56,7 +58,7 @@ Select a recording in the library. Set **Start** and **End** in seconds, or use 
 
 ## Screen permissions
 
-The first capture or recording requires **System Settings → Privacy & Security → Screen & System Audio Recording → Stillframe**. Enable access, then quit and reopen Stillframe when macOS requests it. **Scroll & Capture** also needs **Privacy & Security → Accessibility** to send a scroll event. Manual scrolling with **Add Current Frame** works without that permission. No microphone access is needed. Timer capture hides the app while you prepare the screen.
+The first capture or recording requires **System Settings → Privacy & Security → Screen & System Audio Recording → Stillframe**. Enable access, then quit and reopen Stillframe when macOS requests it. **Capture to End** and **Scroll & Capture** also need **Privacy & Security → Accessibility** to send scroll events. Manual scrolling with **Add Current Frame** works without that permission. No microphone access is needed. Timer capture hides the app while you prepare the screen.
 
 ## Local data
 

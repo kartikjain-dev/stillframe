@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scrolling.onFinish = { [weak self] image, rect in
             guard let self else { return }
             self.store.isCapturing = false
-            if self.store.add(image: image, title: "Scrolling capture", captureRect: rect) { self.store.didCapture() }
+            if self.store.add(image: image, title: "Scrolling capture", captureRect: rect) { self.store.didCapture() } else { self.showWindow() }
         }
         createMenus()
         hotKeys.onTrigger = { [weak self] id in
@@ -270,7 +270,7 @@ private struct QuickAccessView: View {
                 Button(action: pin) { Image(systemName: "pin") }.help("Pin screenshot")
             }
             Button("Extend with Scrolling…", action: extend).help("Continue this screenshot down the page")
-            Text("Copied to clipboard · Drag to share").font(.caption).foregroundStyle(.secondary)
+            Text(store.notice ?? "Drag to share").font(.caption).foregroundStyle(.secondary)
         }.padding(16)
     }
 }
