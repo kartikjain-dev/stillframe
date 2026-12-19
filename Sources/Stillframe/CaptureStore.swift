@@ -211,13 +211,23 @@ final class CaptureStore: ObservableObject {
     func copyImage() {
         notice = writeImageToClipboard() ? "Screenshot copied to clipboard" : "Couldn’t copy the image. Use Export to save a file."
     }
+    /// Above this many pixels only PNG goes on the clipboard: a TIFF of a long scrolling
+    /// capture can be hundreds of megabytes.
+    static let clipboardTIFFPixelLimit = 25_000_000
     private func writeImageToClipboard() -> Bool {
-        guard let rendered, let png = ImageRenderer.png(rendered) else { return false }
-        let tiff = rendered.tiffRepresentation
-        pasteboard.declareTypes(tiff == nil ? [.png] : [.png, .tiff], owner: nil)
-        guard pasteboard.setData(png, forType: .png) else { return false }
-        if let tiff { pasteboard.setData(tiff, forType: .tiff) }
-        return true
+        // Render and encode once, and clear the clipboard only when the data is ready,
+        // so a failed render or encode leaves what was already there.
+        guard let rendered, let bitmap = ImageRenderer.bitmap(rendered),
+              let png = bitmap.representation(using: .png, properties: [:]) else { return false }
+        let item = NSPasteboardItem()
+        // TIFF first, as NSImage itself writes it, for apps that take the first image type.
+        if bitmap.pixelsWide * bitmap.pixelsHigh <= Self.clipboardTIFFPixelLimit,
+           let tiff = bitmap.tiffRepresentation {
+            item.setData(tiff, forType: .tiff)
+        }
+        guard item.setData(png, forType: .png) else { return false }
+        pasteboard.clearContents()
+        return pasteboard.writeObjects([item])
     }
     func export() {
         guard let selected else { return }

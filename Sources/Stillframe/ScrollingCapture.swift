@@ -110,25 +110,30 @@ final class ScrollingCapture: ObservableObject {
             defer { isBusy = false; isAutoScrolling = false }
             do {
                 let (filter, config) = try await screenshotSource()
-                while !toEnd || isAutoScrolling {
-                    if scrolling, try await scrollTarget() == false { return }
-                    let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                    if scrolling, windowAtRegionCenter() != targetWindow {
-                        message = "The original window changed. Bring it back into view before continuing."
-                        return
-                    }
-                    let overlap = manual && !scrolling ? Int(Double(frame.height) * overlapPercent / 100) : nil
-                    if let previous = result {
-                        result = try await Task.detached(priority: .userInitiated) {
-                            try ScrollStitcher.join(previous, frame, manualOverlap: overlap)
-                        }.value
-                    } else { result = frame }
-                    framePreview = NSImage(cgImage: frame, size: NSSize(width: frame.width, height: frame.height))
-                    count += 1
-                    if !toEnd { break }
-                    message = "Scrolling and capturing…"
+                let loop = ScrollFrameLoop(
+                    scroll: { try await self.scrollTarget() },
+                    capture: { try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) },
+                    targetUnchanged: { self.windowAtRegionCenter() == self.targetWindow },
+                    keepGoing: { self.isAutoScrolling },
+                    wait: { try await Task.sleep(for: .milliseconds(150)) })
+                let exit = try await loop.run(
+                    from: result, scrolling: scrolling, toEnd: toEnd,
+                    overlap: { frame in
+                        self.manual && !scrolling ? Int(Double(frame.height) * self.overlapPercent / 100) : nil
+                    },
+                    onFrame: { joined, frame in
+                        self.result = joined
+                        self.framePreview = NSImage(cgImage: frame, size: NSSize(width: frame.width, height: frame.height))
+                        self.count += 1
+                    })
+                switch exit {
+                case .targetLost:
+                    message = "Bring the original window back into view, or scroll manually and choose Add Current Frame."
+                case .windowChanged:
+                    message = "The original window changed. Bring it back into view before continuing."
+                case .done:
+                    message = toEnd ? "Capture paused. Continue or finish to save." : "Frame \(count) added."
                 }
-                message = toEnd ? "Capture paused. Continue or finish to save." : "Frame \(count) added."
             } catch StitchError.noMovement where scrolling {
                 message = "No new content detected. If you’re at the bottom, choose Finish. Otherwise, scroll manually and add the current frame."
             } catch let error as NSError where error.domain == SCStreamErrorDomain
@@ -148,10 +153,7 @@ final class ScrollingCapture: ObservableObject {
         let distance = Int32(max(1, (region.height * 0.45).rounded(.down)))
         guard let targetWindow, windowAtRegionCenter() == targetWindow,
               let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
-                                  wheelCount: 1, wheel1: -distance, wheel2: 0, wheel3: 0) else {
-            message = "Bring the original window back into view, or scroll manually and choose Add Current Frame."
-            return false
-        }
+                                  wheelCount: 1, wheel1: -distance, wheel2: 0, wheel3: 0) else { return false }
         // Let the wheel event reach the target even if the floating panel covers its center.
         let screenTop = NSScreen.screens.first?.frame.maxY ?? 0
         let panelPoint = CGPoint(x: region.midX, y: screenTop - region.midY)
@@ -159,7 +161,8 @@ final class ScrollingCapture: ObservableObject {
         defer { panel?.ignoresMouseEvents = false }
         event.location = CGPoint(x: region.midX, y: region.midY)
         event.post(tap: .cghidEventTap)
-        try await Task.sleep(for: .milliseconds(400))
+        // ScrollFrameLoop then waits until two captures match, for smooth or momentum scrolling.
+        try await Task.sleep(for: .milliseconds(250))
         return true
     }
 
@@ -192,6 +195,66 @@ final class ScrollingCapture: ObservableObject {
         guard !isBusy else { return }
         if let picker { picker.cancel(); return }
         panel?.close(); panel = nil; result = nil; framePreview = nil; count = 0; captureSource = nil; onCancel?()
+    }
+}
+
+/// The frame loop behind Add Current Frame, Scroll & Capture and Capture to End.
+/// Screen access is injected so the loop can be tested without a display.
+@MainActor
+struct ScrollFrameLoop {
+    enum Exit: Equatable { case done, targetLost, windowChanged }
+    var scroll: () async throws -> Bool
+    var capture: () async throws -> CGImage
+    var targetUnchanged: () -> Bool
+    var keepGoing: () -> Bool
+    var wait: () async throws -> Void
+    /// After a scroll, how many extra captures to take while waiting for the page to stop moving.
+    var maxSettleChecks = 8
+
+    /// Calls `onFrame` with the stitched image after each added frame. A thrown error leaves
+    /// every frame added before it in place.
+    func run(from start: CGImage?, scrolling: Bool, toEnd: Bool, overlap: (CGImage) -> Int?,
+             onFrame: (CGImage, CGImage) -> Void) async throws -> Exit {
+        var result = start
+        while !toEnd || keepGoing() {
+            // The image so far; its bottom is what the region showed before this scroll.
+            let before = result
+            if scrolling, try await scroll() == false { return .targetLost }
+            var frame = try await capture()
+            if scrolling { frame = try await settled(frame, before: before) }
+            if scrolling, !targetUnchanged() { return .windowChanged }
+            let manualOverlap = overlap(frame)
+            let joined: CGImage
+            if let previous = result {
+                let next = frame
+                joined = try await Task.detached(priority: .userInitiated) {
+                    try ScrollStitcher.join(previous, next, manualOverlap: manualOverlap)
+                }.value
+            } else { joined = frame }
+            result = joined
+            onFrame(joined, frame)
+            if !toEnd { break }
+        }
+        return .done
+    }
+
+    /// Waits until two captures in a row match. A capture that still matches `before` means
+    /// the page has not started moving yet, so it is not taken as settled until the checks run out;
+    /// then the unchanged frame is returned and stitching reports that there is no new content.
+    private func settled(_ first: CGImage, before: CGImage?) async throws -> CGImage {
+        var frame = first
+        for _ in 0..<maxSettleChecks {
+            try await wait()
+            let next = try await capture()
+            let notStarted = before.map { $0.height >= next.height && ScrollStitcher.isUnchanged(tail($0, height: next.height), next) } ?? false
+            if !notStarted, ScrollStitcher.isUnchanged(frame, next) { return next }
+            frame = next
+        }
+        return frame
+    }
+
+    private func tail(_ image: CGImage, height: Int) -> CGImage {
+        image.cropping(to: CGRect(x: 0, y: image.height - height, width: image.width, height: height)) ?? image
     }
 }
 
