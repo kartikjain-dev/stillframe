@@ -118,6 +118,8 @@ final class CaptureStore: ObservableObject {
         savedItems = items
         return true
     }
+    /// Saves anything history.json is missing. False when it still cannot, so quitting would lose it.
+    func saveBeforeQuit() -> Bool { items == savedItems || persist() }
     @discardableResult
     func add(image: NSImage, title: String = "Screenshot", captureRect: CGRect? = nil) -> Bool {
         guard let data = ImageRenderer.png(image) else { error = "This image could not be decoded."; return false }

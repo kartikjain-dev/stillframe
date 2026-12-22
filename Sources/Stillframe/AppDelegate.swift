@@ -135,6 +135,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             store.notice = "Stop the recording and wait for it to save before quitting."
             showWindow(); return .terminateCancel
         }
+        if !store.saveBeforeQuit() {
+            let alert = NSAlert()
+            alert.messageText = "Quit with unsaved changes?"
+            alert.informativeText = store.error ?? ""
+            store.error = nil
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit Anyway")
+            NSApp.activate()
+            if alert.runModal() == .alertFirstButtonReturn { showWindow(); return .terminateCancel }
+        }
         return .terminateNow
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
