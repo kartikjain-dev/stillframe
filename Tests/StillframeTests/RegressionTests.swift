@@ -504,9 +504,11 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(try libraryImages().count, 0)
     }
 
-    @MainActor func testCropReportsAnImageThatCannotBePutBack() throws {
+    /// The file already holds the cropped pixels, so the entry has to follow it.
+    @MainActor func testCropStaysAppliedWhenTheOldImageCannotBePutBack() throws {
         let store = CaptureStore(root: root)
         XCTAssertTrue(store.add(image: solidImage()))
+        store.commit(mark(at: 0.1))
         let manifest = root.appendingPathComponent("history.json")
         try FileManager.default.removeItem(at: manifest)
         try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
@@ -517,12 +519,45 @@ final class RegressionTests: XCTestCase {
             if writes > 1 { throw WriteFailure() }
             try write(data, url)
         }
-        let items = store.items
 
         store.commit(halfCrop())
-        XCTAssertEqual(store.error, "Capture history was not saved, and the previous image could not be put back: The disk is full.")
-        XCTAssertEqual(store.items, items)
+        XCTAssertEqual(writes, 2)
+        XCTAssertEqual(store.error, "The image changed but capture history was not saved. Stillframe could not put the old image back: The disk is full.")
+        XCTAssertEqual(width(store), 60); XCTAssertEqual(try storedWidth(store), 60)
+        XCTAssertEqual(store.selected?.marks, [])
+        XCTAssertTrue(store.canUndo)
+
+        // The next save that works records the entry that matches the file.
+        try FileManager.default.removeItem(at: manifest)
+        store.rename("Saved later")
+        XCTAssertEqual(CaptureStore(root: root).items, store.items)
+    }
+
+    @MainActor func testCropIsRefusedWhenTheOldImageCannotBeRead() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let file = store.url(for: try XCTUnwrap(store.selected))
+        let images = try libraryImages()
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        var writes = 0
+        store.writeImage = { _, _ in writes += 1 }
+
+        store.commit(halfCrop())
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(writes, 0)
         XCTAssertFalse(store.canUndo)
+        XCTAssertEqual(try libraryImages(), images)
+    }
+
+    /// An image removed outside Stillframe must not come back uncropped when the step is dropped.
+    @MainActor func testDroppedUndoDoesNotLeaveAnImageThatWasMissing() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        store.commit(halfCrop())
+        try FileManager.default.removeItem(at: store.url(for: try XCTUnwrap(store.selected)))
+
+        try assertUnsavedImageChangeIsDropped(store) { store.undo() }
     }
 
     // MARK: Rendering and shortcuts

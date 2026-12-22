@@ -186,21 +186,26 @@ final class CaptureStore: ObservableObject {
     }
     /// Overwrites an entry's image and saves history.json with it. If history.json cannot be saved, the old
     /// bytes go back, so image and metadata change together. While saving is blocked the change still
-    /// applies, for this session.
+    /// applies, for this session. False means neither changed.
     private func replaceImage(at index: Int, with data: Data, changes: (inout CaptureItem) -> Void) -> Bool {
         let previous = items[index]
         let file = url(for: previous)
-        let original = try? Data(contentsOf: file)
-        do { try writeImage(data, file) }
-        catch { self.error = error.localizedDescription; return false }
+        var original: Data?
+        do {
+            if FileManager.default.fileExists(atPath: file.path) { original = try Data(contentsOf: file) }
+            try writeImage(data, file)
+        } catch { self.error = error.localizedDescription; return false }
         changes(&items[index])
-        guard persist() || historyWriteBlocked else {
-            items[index] = previous
-            do { if let original { try writeImage(original, file) } }
-            catch { self.error = "Capture history was not saved, and the previous image could not be put back: \(error.localizedDescription)" }
-            return false
+        if persist() || historyWriteBlocked { return true }
+        do {
+            if let original { try writeImage(original, file) } else { try FileManager.default.removeItem(at: file) }
+        } catch {
+            // The file holds the new pixels, so keep the edit that matches it; a later save records both.
+            self.error = "The image changed but capture history was not saved. Stillframe could not put the old image back: \(error.localizedDescription)"
+            return true
         }
-        return true
+        items[index] = previous
+        return false
     }
     func commit(_ mark: Mark) {
         guard let index = items.firstIndex(where: { $0.id == selectedID }), let snapshot = snapshot() else { return }
