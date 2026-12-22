@@ -54,7 +54,7 @@ final class CaptureStore: ObservableObject {
         } catch { problems.append("Could not load settings; using defaults: \(error.localizedDescription)") }
         let manifest = self.root.appendingPathComponent("history.json")
         if FileManager.default.fileExists(atPath: manifest.path) {
-            do { items = try JSONDecoder().decode([CaptureItem].self, from: Data(contentsOf: manifest)) }
+            do { items = try JSONDecoder().decode([CaptureItem].self, from: Data(contentsOf: manifest)); savedItems = items }
             catch {
                 // The next save would overwrite the unreadable manifest, so keep it aside for recovery.
                 let backup = self.root.appendingPathComponent("history.corrupt-\(UUID().uuidString).json")
@@ -103,6 +103,9 @@ final class CaptureStore: ObservableObject {
     }
     /// While history is blocked, captures, recordings and edits are kept only for this session.
     static let blockedHistoryAdvice = "Captures and recordings are still saved as files in the Stillframe folder, but they and any edits leave the library when you quit. Move or repair history.json, then reopen Stillframe."
+    /// The entries history.json is known to hold.
+    private var savedItems: [CaptureItem] = []
+    private static let unsavedAdvice = "Changes since the last save, including redactions, will be lost if you quit before a save succeeds."
     /// False when history.json was not written, with `error` saying why.
     @discardableResult
     func persist() -> Bool {
@@ -111,7 +114,8 @@ final class CaptureStore: ObservableObject {
             return false
         }
         do { try JSONEncoder().encode(items).write(to: root.appendingPathComponent("history.json"), options: .atomic) }
-        catch { self.error = "Could not save capture history: \(error.localizedDescription)"; return false }
+        catch { self.error = "Could not save capture history: \(error.localizedDescription) \(Self.unsavedAdvice)"; return false }
+        savedItems = items
         return true
     }
     @discardableResult
@@ -187,28 +191,53 @@ final class CaptureStore: ObservableObject {
         guard let image, let selected, let data = ImageRenderer.png(image) else { return nil }
         return EditSnapshot(imageData: data, pixelsID: pixelsID, marks: selected.marks, background: selected.background, backdropSettings: selected.backdropSettings, captureRect: selected.captureRect)
     }
-    /// Overwrites an entry's image and saves history.json with it. If history.json cannot be saved, the old
-    /// bytes go back, so image and metadata change together. While saving is blocked the change still
-    /// applies, for this session. False means neither changed.
+    /// Overwrites an entry's image and saves history.json with it. If the second of the two cannot be saved,
+    /// the first goes back, so image and metadata change together. While saving history is blocked the
+    /// change still applies, for this session. False means neither changed.
+    ///
+    /// A crop bakes the marks into the pixels and clears them. A change that brings marks back (undoing a
+    /// crop) saves them before writing the uncropped pixels, so stopping in between cannot lose a redaction.
+    /// Otherwise the pixels, which carry the redaction, go first, and stay if history.json has never held
+    /// one of those redactions: the old pixels would show what it covers.
     private func replaceImage(at index: Int, with data: Data, changes: (inout CaptureItem) -> Void) -> Bool {
         let previous = items[index]
         let file = url(for: previous)
+        var next = previous
+        changes(&next)
+        if !next.marks.isEmpty { return saveHistory(next, at: index, thenWrite: data) }
         var original: Data?
         do {
             if FileManager.default.fileExists(atPath: file.path) { original = try Data(contentsOf: file) }
             try writeImage(data, file)
         } catch { self.error = error.localizedDescription; return false }
-        changes(&items[index])
+        items[index] = next
         if persist() || historyWriteBlocked { return true }
+        let saved = savedItems.first { $0.id == previous.id }
+        if previous.marks.contains(where: { $0.tool == .redact && saved?.marks.contains($0) != true }) {
+            self.error = "The image changed but capture history was not saved. Stillframe kept the new image, because history does not have your latest redaction and the old image would show what it covers. \(Self.unsavedAdvice)"
+            return true
+        }
         do {
             if let original { try writeImage(original, file) } else { try FileManager.default.removeItem(at: file) }
         } catch {
             // The file holds the new pixels, so keep the edit that matches it; a later save records both.
-            self.error = "The image changed but capture history was not saved. Stillframe could not put the old image back: \(error.localizedDescription)"
+            self.error = "The image changed but capture history was not saved. Stillframe could not put the old image back: \(error.localizedDescription) \(Self.unsavedAdvice)"
             return true
         }
         items[index] = previous
         return false
+    }
+    private func saveHistory(_ item: CaptureItem, at index: Int, thenWrite data: Data) -> Bool {
+        let previous = items[index]
+        items[index] = item
+        guard persist() || historyWriteBlocked else { items[index] = previous; return false }
+        do { try writeImage(data, url(for: previous)); return true }
+        catch {
+            items[index] = previous
+            if persist() || historyWriteBlocked { self.error = error.localizedDescription }
+            else { self.error = "The image could not be saved, and capture history could not be put back: \(error.localizedDescription) Until a save succeeds, this capture may reopen with marks in the wrong places. \(Self.unsavedAdvice)" }
+            return false
+        }
     }
     func commit(_ mark: Mark) {
         guard let index = items.firstIndex(where: { $0.id == selectedID }), let snapshot = snapshot() else { return }
