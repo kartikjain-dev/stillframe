@@ -257,6 +257,122 @@ final class RegressionTests: XCTestCase {
         }
     }
 
+    // MARK: Undo and redo when the image cannot be written
+
+    private struct WriteFailure: LocalizedError { var errorDescription: String? { "The disk is full." } }
+
+    /// Everything a failed undo or redo must leave alone. History depth is checked by walking it after recovery.
+    @MainActor private func assertFailedRestoreChangesNothing(_ store: CaptureStore, _ step: () -> Void,
+                                                              file: StaticString = #filePath, line: UInt = #line) throws {
+        let items = store.items, image = store.image, revision = store.revision
+        let canUndo = store.canUndo, canRedo = store.canRedo
+        let stored = try Data(contentsOf: store.url(for: try XCTUnwrap(store.selected)))
+        let manifest = try Data(contentsOf: root.appendingPathComponent("history.json"))
+        let write = store.writeRestoredImage
+        var attempts = 0
+        store.writeRestoredImage = { _, _ in attempts += 1; throw WriteFailure() }
+        defer { store.writeRestoredImage = write }
+        for _ in 0..<2 {
+            store.error = nil
+            step()
+            XCTAssertEqual(store.error, "The disk is full.", file: file, line: line)
+            XCTAssertEqual(store.canUndo, canUndo, "Undo history changed", file: file, line: line)
+            XCTAssertEqual(store.canRedo, canRedo, "Redo history changed", file: file, line: line)
+        }
+        XCTAssertEqual(attempts, 2, "A failed step was consumed", file: file, line: line)
+        XCTAssertEqual(store.items, items, file: file, line: line)
+        XCTAssertTrue(store.image === image, "The shown image changed", file: file, line: line)
+        XCTAssertEqual(store.revision, revision, file: file, line: line)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: try XCTUnwrap(store.selected))), stored, file: file, line: line)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("history.json")), manifest, file: file, line: line)
+        store.error = nil
+    }
+
+    private func mark(at x: Double) -> Mark {
+        Mark(tool: .rectangle, points: [.init(x: x, y: 0.1), .init(x: x + 0.2, y: 0.5)])
+    }
+
+    @MainActor func testFailedUndoKeepsBothHistoriesAndSucceedsOnRetry() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let first = mark(at: 0.1), second = mark(at: 0.4)
+        store.commit(first); store.commit(second); store.undo()
+
+        try assertFailedRestoreChangesNothing(store) { store.undo() }
+
+        store.undo()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.selected?.marks, [])
+        XCTAssertFalse(store.canUndo)
+        store.redo(); XCTAssertEqual(store.selected?.marks, [first])
+        store.redo(); XCTAssertEqual(store.selected?.marks, [first, second])
+        XCTAssertFalse(store.canRedo)
+    }
+
+    @MainActor func testFailedRedoKeepsBothHistoriesAndSucceedsOnRetry() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let first = mark(at: 0.1), second = mark(at: 0.4)
+        store.commit(first); store.commit(second); store.undo()
+
+        try assertFailedRestoreChangesNothing(store) { store.redo() }
+
+        store.redo()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.selected?.marks, [first, second])
+        XCTAssertFalse(store.canRedo)
+        store.undo(); XCTAssertEqual(store.selected?.marks, [first])
+        store.undo(); XCTAssertEqual(store.selected?.marks, [])
+        XCTAssertFalse(store.canUndo)
+    }
+
+    @MainActor func testFailedUndoAndRedoOfACropKeepImageAndCaptureRect() throws {
+        let store = CaptureStore(root: root)
+        let rect = CGRect(x: 5, y: 6, width: 120, height: 80)
+        XCTAssertTrue(store.add(image: solidImage(), captureRect: rect))
+        store.commit(Mark(tool: .crop, points: [.init(x: 0, y: 0), .init(x: 0.5, y: 1)]))
+        func width() -> Int? { store.image.flatMap(ImageRenderer.bitmap)?.pixelsWide }
+        func storedWidth() throws -> Int? {
+            NSBitmapImageRep(data: try Data(contentsOf: store.url(for: try XCTUnwrap(store.selected))))?.pixelsWide
+        }
+        XCTAssertEqual(width(), 60)
+
+        try assertFailedRestoreChangesNothing(store) { store.undo() }
+        XCTAssertNil(store.selected?.captureRect)
+        store.undo()
+        XCTAssertEqual(width(), 120); XCTAssertEqual(try storedWidth(), 120)
+        XCTAssertEqual(store.selected?.captureRect, rect)
+
+        try assertFailedRestoreChangesNothing(store) { store.redo() }
+        XCTAssertEqual(store.selected?.captureRect, rect)
+        store.redo()
+        XCTAssertEqual(width(), 60); XCTAssertEqual(try storedWidth(), 60)
+        XCTAssertNil(store.selected?.captureRect)
+        XCTAssertNil(store.error)
+    }
+
+    /// The image is already restored when history.json is saved, so that step counts as done.
+    @MainActor func testUndoAndRedoStillMoveWhenOnlyTheHistoryCannotBeSaved() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let added = mark(at: 0.1)
+        store.commit(added)
+        // A folder where history.json belongs makes saving it fail while image writes still work.
+        let manifest = root.appendingPathComponent("history.json")
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+
+        store.undo()
+        XCTAssertEqual(store.selected?.marks, [])
+        XCTAssertFalse(store.canUndo); XCTAssertTrue(store.canRedo)
+        XCTAssertTrue(try XCTUnwrap(store.error).hasPrefix("Could not save capture history"))
+        store.error = nil
+        store.redo()
+        XCTAssertEqual(store.selected?.marks, [added])
+        XCTAssertTrue(store.canUndo); XCTAssertFalse(store.canRedo)
+        XCTAssertTrue(try XCTUnwrap(store.error).hasPrefix("Could not save capture history"))
+    }
+
     // MARK: Rendering and shortcuts
 
     func testBackdropPaddingIsClampedToSupportedRange() {
