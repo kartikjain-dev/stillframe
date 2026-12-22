@@ -29,6 +29,8 @@ final class CaptureStore: ObservableObject {
     private var redoStack: [EditSnapshot] = []
     /// Set when an unreadable history.json could not be moved aside: writing would destroy it.
     private var historyWriteBlocked = false
+    /// Writes the image file that undo and redo restore. Tests replace it to fail on demand.
+    var writeRestoredImage: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
     var onCapture: (() -> Void)?
     var onBeforeCapture: (() -> Void)?
     var onShow: (() -> Void)?
@@ -193,20 +195,22 @@ final class CaptureStore: ObservableObject {
         guard let index = items.firstIndex(where: { $0.id == selectedID }), let snapshot = snapshot() else { return }
         undoStack.append(snapshot); redoStack.removeAll(); items[index].background.toggle(); revision += 1; persist()
     }
-    private func restore(_ snapshot: EditSnapshot) {
-        guard let index = items.firstIndex(where: { $0.id == selectedID }), let restored = NSImage(data: snapshot.imageData) else { return }
-        do { try snapshot.imageData.write(to: url(for: items[index]), options: .atomic) }
-        catch { self.error = error.localizedDescription; return }
+    /// False means nothing changed, so the caller keeps its history and the step can be retried.
+    private func restore(_ snapshot: EditSnapshot) -> Bool {
+        guard let index = items.firstIndex(where: { $0.id == selectedID }), let restored = NSImage(data: snapshot.imageData) else { return false }
+        do { try writeRestoredImage(snapshot.imageData, url(for: items[index])) }
+        catch { self.error = error.localizedDescription; return false }
         image = restored; items[index].marks = snapshot.marks; items[index].background = snapshot.background; items[index].backdropSettings = snapshot.backdropSettings; items[index].captureRect = snapshot.captureRect
         revision += 1; persist()
+        return true
     }
     func undo() {
-        guard let current = snapshot(), let previous = undoStack.popLast() else { return }
-        redoStack.append(current); restore(previous)
+        guard let current = snapshot(), let previous = undoStack.last, restore(previous) else { return }
+        undoStack.removeLast(); redoStack.append(current)
     }
     func redo() {
-        guard let current = snapshot(), let next = redoStack.popLast() else { return }
-        undoStack.append(current); restore(next)
+        guard let current = snapshot(), let next = redoStack.last, restore(next) else { return }
+        redoStack.removeLast(); undoStack.append(current)
     }
     func copyImage() {
         notice = writeImageToClipboard() ? "Screenshot copied to clipboard" : "Couldn’t copy the image. Use Export to save a file."
