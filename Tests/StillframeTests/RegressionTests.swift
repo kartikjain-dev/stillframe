@@ -268,10 +268,10 @@ final class RegressionTests: XCTestCase {
         let canUndo = store.canUndo, canRedo = store.canRedo
         let stored = try Data(contentsOf: store.url(for: try XCTUnwrap(store.selected)))
         let manifest = try Data(contentsOf: root.appendingPathComponent("history.json"))
-        let write = store.writeRestoredImage
+        let write = store.writeImage
         var attempts = 0
-        store.writeRestoredImage = { _, _ in attempts += 1; throw WriteFailure() }
-        defer { store.writeRestoredImage = write }
+        store.writeImage = { _, _ in attempts += 1; throw WriteFailure() }
+        defer { store.writeImage = write }
         for _ in 0..<2 {
             store.error = nil
             step()
@@ -292,37 +292,46 @@ final class RegressionTests: XCTestCase {
         Mark(tool: .rectangle, points: [.init(x: x, y: 0.1), .init(x: x + 0.2, y: 0.5)])
     }
 
-    @MainActor func testFailedUndoKeepsBothHistoriesAndSucceedsOnRetry() throws {
+    private func halfCrop() -> Mark { Mark(tool: .crop, points: [.init(x: 0, y: 0), .init(x: 0.5, y: 1)]) }
+
+    @MainActor private func width(_ store: CaptureStore) -> Int? { store.image.flatMap(ImageRenderer.bitmap)?.pixelsWide }
+
+    @MainActor private func storedWidth(_ store: CaptureStore) throws -> Int? {
+        NSBitmapImageRep(data: try Data(contentsOf: store.url(for: try XCTUnwrap(store.selected))))?.pixelsWide
+    }
+
+    /// Two crops and one undo: both histories hold a step that changes the image.
+    @MainActor private func storeWithBothHistories() throws -> CaptureStore {
         let store = CaptureStore(root: root)
         XCTAssertTrue(store.add(image: solidImage()))
-        let first = mark(at: 0.1), second = mark(at: 0.4)
-        store.commit(first); store.commit(second); store.undo()
+        store.commit(halfCrop()); store.commit(halfCrop()); store.undo()
+        XCTAssertEqual(width(store), 60)
+        return store
+    }
+
+    @MainActor func testFailedUndoKeepsBothHistoriesAndSucceedsOnRetry() throws {
+        let store = try storeWithBothHistories()
 
         try assertFailedRestoreChangesNothing(store) { store.undo() }
 
         store.undo()
         XCTAssertNil(store.error)
-        XCTAssertEqual(store.selected?.marks, [])
-        XCTAssertFalse(store.canUndo)
-        store.redo(); XCTAssertEqual(store.selected?.marks, [first])
-        store.redo(); XCTAssertEqual(store.selected?.marks, [first, second])
+        XCTAssertEqual(width(store), 120); XCTAssertFalse(store.canUndo)
+        store.redo(); XCTAssertEqual(width(store), 60)
+        store.redo(); XCTAssertEqual(width(store), 30)
         XCTAssertFalse(store.canRedo)
     }
 
     @MainActor func testFailedRedoKeepsBothHistoriesAndSucceedsOnRetry() throws {
-        let store = CaptureStore(root: root)
-        XCTAssertTrue(store.add(image: solidImage()))
-        let first = mark(at: 0.1), second = mark(at: 0.4)
-        store.commit(first); store.commit(second); store.undo()
+        let store = try storeWithBothHistories()
 
         try assertFailedRestoreChangesNothing(store) { store.redo() }
 
         store.redo()
         XCTAssertNil(store.error)
-        XCTAssertEqual(store.selected?.marks, [first, second])
-        XCTAssertFalse(store.canRedo)
-        store.undo(); XCTAssertEqual(store.selected?.marks, [first])
-        store.undo(); XCTAssertEqual(store.selected?.marks, [])
+        XCTAssertEqual(width(store), 30); XCTAssertFalse(store.canRedo)
+        store.undo(); XCTAssertEqual(width(store), 60)
+        store.undo(); XCTAssertEqual(width(store), 120)
         XCTAssertFalse(store.canUndo)
     }
 
@@ -331,22 +340,18 @@ final class RegressionTests: XCTestCase {
         let rect = CGRect(x: 5, y: 6, width: 120, height: 80)
         XCTAssertTrue(store.add(image: solidImage(), captureRect: rect))
         store.commit(Mark(tool: .crop, points: [.init(x: 0, y: 0), .init(x: 0.5, y: 1)]))
-        func width() -> Int? { store.image.flatMap(ImageRenderer.bitmap)?.pixelsWide }
-        func storedWidth() throws -> Int? {
-            NSBitmapImageRep(data: try Data(contentsOf: store.url(for: try XCTUnwrap(store.selected))))?.pixelsWide
-        }
-        XCTAssertEqual(width(), 60)
+        XCTAssertEqual(width(store), 60)
 
         try assertFailedRestoreChangesNothing(store) { store.undo() }
         XCTAssertNil(store.selected?.captureRect)
         store.undo()
-        XCTAssertEqual(width(), 120); XCTAssertEqual(try storedWidth(), 120)
+        XCTAssertEqual(width(store), 120); XCTAssertEqual(try storedWidth(store), 120)
         XCTAssertEqual(store.selected?.captureRect, rect)
 
         try assertFailedRestoreChangesNothing(store) { store.redo() }
         XCTAssertEqual(store.selected?.captureRect, rect)
         store.redo()
-        XCTAssertEqual(width(), 60); XCTAssertEqual(try storedWidth(), 60)
+        XCTAssertEqual(width(store), 60); XCTAssertEqual(try storedWidth(store), 60)
         XCTAssertNil(store.selected?.captureRect)
         XCTAssertNil(store.error)
     }
@@ -369,11 +374,11 @@ final class RegressionTests: XCTestCase {
         store.error = nil
         store.undo()
         XCTAssertNil(store.error)
-        XCTAssertEqual(NSBitmapImageRep(data: try Data(contentsOf: file))?.pixelsWide, 120)
+        XCTAssertEqual(try storedWidth(store), 120)
         XCTAssertFalse(store.canUndo); XCTAssertTrue(store.canRedo)
     }
 
-    /// The image is already restored when history.json is saved, so that step counts as done.
+    /// A mark leaves the image alone, so the step applies for this session, as adding the mark does.
     @MainActor func testUndoAndRedoStillMoveWhenOnlyTheHistoryCannotBeSaved() throws {
         let store = CaptureStore(root: root)
         XCTAssertTrue(store.add(image: solidImage()))
@@ -393,6 +398,131 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(store.selected?.marks, [added])
         XCTAssertTrue(store.canUndo); XCTAssertFalse(store.canRedo)
         XCTAssertTrue(try XCTUnwrap(store.error).hasPrefix("Could not save capture history"))
+    }
+
+    // MARK: Image and history.json change together
+
+    private func libraryImages() throws -> [String: Data] {
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasSuffix(".png") }
+        return try Dictionary(uniqueKeysWithValues: names.map { ($0, try Data(contentsOf: root.appendingPathComponent($0))) })
+    }
+
+    /// Runs a step while history.json cannot be saved but image files still can, then checks
+    /// that nothing moved, both now and for a relaunch.
+    @MainActor private func assertUnsavedImageChangeIsDropped(_ store: CaptureStore, _ step: () -> Void,
+                                                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let items = store.items, image = store.image, revision = store.revision
+        let canUndo = store.canUndo, canRedo = store.canRedo
+        let images = try libraryImages()
+        let manifest = root.appendingPathComponent("history.json")
+        let saved = try Data(contentsOf: manifest)
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        store.error = nil
+        step()
+        try FileManager.default.removeItem(at: manifest)
+        try saved.write(to: manifest)
+
+        XCTAssertTrue(store.error?.hasPrefix("Could not save capture history") == true, "\(store.error ?? "no error")", file: file, line: line)
+        XCTAssertEqual(store.items, items, file: file, line: line)
+        XCTAssertTrue(store.image === image, "The shown image changed", file: file, line: line)
+        XCTAssertEqual(store.revision, revision, file: file, line: line)
+        XCTAssertEqual(store.canUndo, canUndo, "Undo history changed", file: file, line: line)
+        XCTAssertEqual(store.canRedo, canRedo, "Redo history changed", file: file, line: line)
+        XCTAssertEqual(try libraryImages(), images, "Image files changed", file: file, line: line)
+        XCTAssertEqual(CaptureStore(root: root).items, items, file: file, line: line)
+        store.error = nil
+    }
+
+    @MainActor func testCropIsDroppedWhenHistoryCannotBeSaved() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage(), captureRect: CGRect(x: 1, y: 2, width: 120, height: 80)))
+        store.commit(Mark(tool: .redact, points: [.init(x: 0, y: 0), .init(x: 0.25, y: 0.5)]))
+
+        try assertUnsavedImageChangeIsDropped(store) { store.commit(halfCrop()) }
+
+        store.commit(halfCrop())
+        XCTAssertNil(store.error)
+        XCTAssertEqual(width(store), 60)
+        XCTAssertEqual(try libraryImages().count, 1, "The replaced image was left behind")
+        let reopened = CaptureStore(root: root); reopened.select(reopened.items.first?.id)
+        XCTAssertEqual(reopened.items, store.items)
+        XCTAssertEqual(width(reopened), 60)
+    }
+
+    @MainActor func testUndoAndRedoOfACropAreKeptWhenHistoryCannotBeSaved() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let redaction = Mark(tool: .redact, points: [.init(x: 0, y: 0), .init(x: 0.25, y: 0.5)])
+        store.commit(redaction); store.commit(halfCrop())
+
+        try assertUnsavedImageChangeIsDropped(store) { store.undo() }
+        store.undo()
+        XCTAssertEqual(width(store), 120)
+        XCTAssertEqual(store.selected?.marks, [redaction])
+
+        try assertUnsavedImageChangeIsDropped(store) { store.redo() }
+        store.redo()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(width(store), 60); XCTAssertEqual(try storedWidth(store), 60)
+        XCTAssertEqual(try libraryImages().count, 1)
+    }
+
+    @MainActor func testStepsThatKeepThePixelsDoNotWriteTheImage() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let added = mark(at: 0.1)
+        // A crop and its undo first: the image is then one that came back from history.
+        store.commit(halfCrop()); store.undo()
+        store.commit(added); store.toggleBackground(); store.setBackdrop(BackdropSettings(padding: 20))
+        var attempts = 0
+        store.writeImage = { _, _ in attempts += 1; throw WriteFailure() }
+
+        store.undo(); store.undo(); store.undo()
+        XCTAssertEqual(store.selected?.marks, []); XCTAssertEqual(store.selected?.background, false)
+        store.redo(); store.redo(); store.redo()
+        XCTAssertEqual(store.selected?.marks, [added]); XCTAssertEqual(store.selected?.backdropSettings?.padding, 20)
+        XCTAssertEqual(attempts, 0)
+        XCTAssertNil(store.error)
+    }
+
+    /// Redaction: an edit must not leave a second file holding the earlier pixels.
+    @MainActor func testCropWhileHistoryIsBlockedAppliesAndLeavesNoCopies() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{ not json".utf8).write(to: root.appendingPathComponent("history.json"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        let store = CaptureStore(root: root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        XCTAssertTrue(store.add(image: solidImage()))
+
+        store.commit(halfCrop())
+        XCTAssertEqual(width(store), 60); XCTAssertEqual(try storedWidth(store), 60)
+        store.undo(); XCTAssertEqual(try storedWidth(store), 120)
+        store.redo(); XCTAssertEqual(try storedWidth(store), 60)
+        XCTAssertEqual(try libraryImages().count, 1)
+        store.removeSelected()
+        XCTAssertEqual(try libraryImages().count, 0)
+    }
+
+    @MainActor func testCropReportsAnImageThatCannotBePutBack() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let manifest = root.appendingPathComponent("history.json")
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        let write = store.writeImage
+        var writes = 0
+        store.writeImage = { data, url in
+            writes += 1
+            if writes > 1 { throw WriteFailure() }
+            try write(data, url)
+        }
+        let items = store.items
+
+        store.commit(halfCrop())
+        XCTAssertEqual(store.error, "Capture history was not saved, and the previous image could not be put back: The disk is full.")
+        XCTAssertEqual(store.items, items)
+        XCTAssertFalse(store.canUndo)
     }
 
     // MARK: Rendering and shortcuts

@@ -162,6 +162,8 @@ enum ImageRenderer {
 
 struct EditSnapshot {
     var imageData: Data
+    /// Identifies the pixels in `imageData`. While the shown image has it, restoring leaves the file alone.
+    var pixelsID: UUID
     var marks: [Mark]
     var background: Bool
     var backdropSettings: BackdropSettings?
