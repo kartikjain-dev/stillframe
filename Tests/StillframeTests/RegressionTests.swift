@@ -670,6 +670,28 @@ final class RegressionTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(store.error).hasSuffix("Changes since the last save, including redactions, will be lost if you quit before a save succeeds."))
     }
 
+    @MainActor func testSaveBeforeQuitReportsWhatWouldBeLost() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let manifest = root.appendingPathComponent("history.json")
+        let saved = try Data(contentsOf: manifest)
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        XCTAssertTrue(store.saveBeforeQuit(), "Nothing has changed, so nothing would be lost")
+
+        store.commit(Mark(tool: .redact, points: [.init(x: 0, y: 0), .init(x: 0.25, y: 0.5)]))
+        store.error = nil
+        XCTAssertFalse(store.saveBeforeQuit())
+        XCTAssertNotNil(store.error)
+
+        // Once the file can be written again, quitting saves the redaction.
+        try FileManager.default.removeItem(at: manifest)
+        try saved.write(to: manifest)
+        XCTAssertTrue(store.saveBeforeQuit())
+        XCTAssertEqual(CaptureStore(root: root).items, store.items)
+        XCTAssertTrue(CaptureStore(root: root).saveBeforeQuit())
+    }
+
     @MainActor func testPrivacySettingsAreOfferedForCaptureErrorsOnly() throws {
         let store = CaptureStore(root: root)
         XCTAssertTrue(store.add(image: solidImage()))
