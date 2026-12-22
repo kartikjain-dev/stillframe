@@ -504,6 +504,51 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(try libraryImages().count, 0)
     }
 
+    /// Blocked history still takes the save-marks-first path when undoing a crop that had marks.
+    @MainActor func testUndoOfAMarkedCropWhileHistoryIsBlocked() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{ not json".utf8).write(to: root.appendingPathComponent("history.json"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        let store = CaptureStore(root: root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        XCTAssertTrue(store.add(image: solidImage()))
+        store.commit(Mark(tool: .redact, points: [.init(x: 0, y: 0), .init(x: 0.25, y: 0.5)]))
+        store.commit(halfCrop())
+
+        let write = store.writeImage
+        store.writeImage = { _, _ in throw WriteFailure() }
+        store.undo()
+        XCTAssertEqual(store.error, "The disk is full.")
+        XCTAssertEqual(width(store), 60); XCTAssertEqual(store.selected?.marks, [])
+
+        store.writeImage = write
+        store.undo()
+        XCTAssertEqual(width(store), 120); XCTAssertEqual(try storedWidth(store), 120)
+        XCTAssertEqual(store.selected?.marks.count, 1)
+    }
+
+    /// The old image would show what a never-saved redaction covers, so the cropped one stays.
+    @MainActor func testCropStaysAppliedWhenTheRedactionWasNeverSaved() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let manifest = root.appendingPathComponent("history.json")
+        let saved = try Data(contentsOf: manifest)
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        store.commit(Mark(tool: .redact, points: [.init(x: 0, y: 0), .init(x: 0.25, y: 0.5)]))
+
+        store.commit(halfCrop())
+        XCTAssertEqual(width(store), 60); XCTAssertEqual(try storedWidth(store), 60)
+        XCTAssertEqual(store.selected?.marks, []); XCTAssertTrue(store.canUndo)
+        XCTAssertTrue(try XCTUnwrap(store.error).hasPrefix("The image changed but capture history was not saved. Stillframe kept the new image"))
+
+        // As after quitting now: the old history over an image that has the redaction in it.
+        try FileManager.default.removeItem(at: manifest)
+        try saved.write(to: manifest)
+        let reopened = CaptureStore(root: root); reopened.select(reopened.items.first?.id)
+        XCTAssertEqual(width(reopened), 60)
+    }
+
     /// The file already holds the cropped pixels, so the entry has to follow it.
     @MainActor func testCropStaysAppliedWhenTheOldImageCannotBePutBack() throws {
         let store = CaptureStore(root: root)
@@ -522,7 +567,7 @@ final class RegressionTests: XCTestCase {
 
         store.commit(halfCrop())
         XCTAssertEqual(writes, 2)
-        XCTAssertEqual(store.error, "The image changed but capture history was not saved. Stillframe could not put the old image back: The disk is full.")
+        XCTAssertEqual(store.error, "The image changed but capture history was not saved. Stillframe could not put the old image back: The disk is full. Changes since the last save, including redactions, will be lost if you quit before a save succeeds.")
         XCTAssertEqual(width(store), 60); XCTAssertEqual(try storedWidth(store), 60)
         XCTAssertEqual(store.selected?.marks, [])
         XCTAssertTrue(store.canUndo)
@@ -558,6 +603,71 @@ final class RegressionTests: XCTestCase {
         try FileManager.default.removeItem(at: store.url(for: try XCTUnwrap(store.selected)))
 
         try assertUnsavedImageChangeIsDropped(store) { store.undo() }
+    }
+
+    /// Undoing a crop writes uncropped pixels, so the redaction must already be in history.json by then.
+    @MainActor func testUndoOfACropSavesTheRedactionBeforeTheUncroppedImage() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let redaction = Mark(tool: .redact, points: [.init(x: 0, y: 0), .init(x: 0.25, y: 0.5)])
+        store.commit(redaction); store.commit(halfCrop())
+        let write = store.writeImage
+        var savedMarks: [[Mark]] = []
+        store.writeImage = { [root = root!] data, url in
+            let history = try Data(contentsOf: root.appendingPathComponent("history.json"))
+            savedMarks.append(try JSONDecoder().decode([CaptureItem].self, from: history)[0].marks)
+            try write(data, url)
+        }
+
+        store.undo()
+        // Redoing writes the cropped image, which has the redaction in it, before the marks are cleared.
+        store.redo()
+        XCTAssertEqual(savedMarks, [[redaction], [redaction]])
+        XCTAssertEqual(CaptureStore(root: root).items, store.items)
+    }
+
+    @MainActor func testUndoOfACropPutsHistoryBackWhenTheImageCannotBeWritten() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        store.commit(mark(at: 0.1)); store.commit(halfCrop())
+        let items = store.items
+        store.writeImage = { _, _ in throw WriteFailure() }
+
+        store.undo()
+        XCTAssertEqual(store.error, "The disk is full.")
+        XCTAssertEqual(store.items, items)
+        XCTAssertEqual(CaptureStore(root: root).items, items)
+        XCTAssertEqual(width(store), 60); XCTAssertTrue(store.canUndo)
+    }
+
+    @MainActor func testUndoOfACropSaysSoWhenHistoryCannotBePutBack() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        store.commit(mark(at: 0.1)); store.commit(halfCrop())
+        let items = store.items, images = try libraryImages()
+        let manifest = root.appendingPathComponent("history.json")
+        store.writeImage = { _, _ in
+            try FileManager.default.removeItem(at: manifest)
+            try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+            throw WriteFailure()
+        }
+
+        store.undo()
+        XCTAssertTrue(try XCTUnwrap(store.error).hasPrefix("The image could not be saved, and capture history could not be put back"))
+        XCTAssertEqual(store.items, items)
+        XCTAssertEqual(try libraryImages(), images)
+        XCTAssertTrue(store.canUndo)
+    }
+
+    @MainActor func testUnsavedHistoryErrorSaysRedactionsWillBeLost() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        let manifest = root.appendingPathComponent("history.json")
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+
+        store.commit(Mark(tool: .redact, points: [.init(x: 0, y: 0), .init(x: 0.25, y: 0.5)]))
+        XCTAssertTrue(try XCTUnwrap(store.error).hasSuffix("Changes since the last save, including redactions, will be lost if you quit before a save succeeds."))
     }
 
     @MainActor func testPrivacySettingsAreOfferedForCaptureErrorsOnly() throws {
