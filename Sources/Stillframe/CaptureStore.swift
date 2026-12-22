@@ -15,7 +15,9 @@ final class CaptureStore: ObservableObject {
     @Published var text = "Note"
     @Published var isCapturing = false
     @Published var isRecognizing = false
-    @Published var error: String?
+    @Published var error: String? { didSet { errorOffersPrivacySettings = false } }
+    /// Only capture and recording errors can be fixed by a screen permission; see `reportCaptureError`.
+    private(set) var errorOffersPrivacySettings = false
     @Published var notice: String?
     @Published var revision = 0
     @Published var delay = 0
@@ -146,7 +148,7 @@ final class CaptureStore: ObservableObject {
         isCapturing = true
         Task {
             guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-                error = "Allow Stillframe in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Stillframe."
+                reportCaptureError("Allow Stillframe in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Stillframe.")
                 isCapturing = false; return
             }
             onBeforeCapture?()
@@ -173,13 +175,14 @@ final class CaptureStore: ObservableObject {
                     NSApp.unhide(nil); didCapture()
                 } else {
                     try? FileManager.default.removeItem(at: file)
-                    if code != 0 && mode == .screen { error = "Screen capture failed. Check Stillframe’s Screen Recording permission in System Settings." }
+                    if code != 0 && mode == .screen { reportCaptureError("Screen capture failed. Check Stillframe’s Screen Recording permission in System Settings.") }
                     onShow?()
                 }
-            } catch { self.error = error.localizedDescription; onShow?() }
+            } catch { reportCaptureError(error.localizedDescription); onShow?() }
             isCapturing = false
         }
     }
+    func reportCaptureError(_ message: String) { error = message; errorOffersPrivacySettings = true }
     private func snapshot() -> EditSnapshot? {
         guard let image, let selected, let data = ImageRenderer.png(image) else { return nil }
         return EditSnapshot(imageData: data, pixelsID: pixelsID, marks: selected.marks, background: selected.background, backdropSettings: selected.backdropSettings, captureRect: selected.captureRect)

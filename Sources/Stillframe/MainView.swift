@@ -35,7 +35,9 @@ struct MainView: View {
         .frame(minWidth: 800, minHeight: 560)
         .alert("Stillframe needs your attention", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("OK", role: .cancel) { store.error = nil }
-            Button("Open Privacy Settings") { NSWorkspace.shared.open(AppLinks.screenRecordingPrivacy) }
+            if store.errorOffersPrivacySettings {
+                Button("Open Privacy Settings") { NSWorkspace.shared.open(AppLinks.screenRecordingPrivacy) }
+            }
         } message: { Text(store.error ?? "") }
         .alert("Delete this capture?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) { store.removeSelected() }
