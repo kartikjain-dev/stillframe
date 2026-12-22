@@ -560,6 +560,21 @@ final class RegressionTests: XCTestCase {
         try assertUnsavedImageChangeIsDropped(store) { store.undo() }
     }
 
+    @MainActor func testPrivacySettingsAreOfferedForCaptureErrorsOnly() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        store.reportCaptureError("Screen capture failed.")
+        XCTAssertTrue(store.errorOffersPrivacySettings)
+
+        // A file that cannot be saved replaces the message, and the offer goes with it.
+        let manifest = root.appendingPathComponent("history.json")
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        store.toggleBackground()
+        XCTAssertTrue(try XCTUnwrap(store.error).hasPrefix("Could not save capture history"))
+        XCTAssertFalse(store.errorOffersPrivacySettings)
+    }
+
     // MARK: Rendering and shortcuts
 
     func testBackdropPaddingIsClampedToSupportedRange() {

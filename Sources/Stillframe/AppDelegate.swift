@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let demo = CommandLine.arguments.contains("--demo")
         store = CaptureStore(root: demo ? FileManager.default.temporaryDirectory.appendingPathComponent("Stillframe-Demo", isDirectory: true) : nil)
         recorder.onFinish = { [weak self] url in self?.store.addVideo(url) }
-        recorder.onError = { [weak self] message in self?.store.error = message; self?.showWindow() }
+        recorder.onError = { [weak self] message in self?.store.reportCaptureError(message); self?.showWindow() }
         store.onShow = { [weak self] in self?.showWindow() }
         store.onCapture = { [weak self] in self?.showQuickAccess() }
         store.onBeforeCapture = { [weak self] in self?.window?.orderOut(nil); self?.overlay?.orderOut(nil) }
@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.center()
         window.contentView = NSHostingView(rootView: MainView(store: store, recorder: recorder, pin: { [weak self] in self?.pinImage() }, startScrolling: { [weak self] in self?.startScrolling() }, applyPreferences: { [weak self] value in self?.applyPreferences(value) ?? false }, extendScrolling: { [weak self] in self?.extendScrolling() }, settingsPresentation: { [weak self] editing in self?.setShortcutEditing(editing) }))
-        scrolling.onError = { [weak self] message in self?.store.error = message; self?.showWindow() }
+        scrolling.onError = { [weak self] message in self?.store.reportCaptureError(message); self?.showWindow() }
         scrolling.onCancel = { [weak self] in self?.store.isCapturing = false; self?.showWindow() }
         scrolling.onFinish = { [weak self] image, rect in
             guard let self else { return }
