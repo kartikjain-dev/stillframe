@@ -351,6 +351,28 @@ final class RegressionTests: XCTestCase {
         XCTAssertNil(store.error)
     }
 
+    /// Fails the real write rather than the test writer, so the default writer must leave the old file whole.
+    @MainActor func testUndoInAReadOnlyLibraryKeepsTheImageAndSucceedsOnceWritable() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertTrue(store.add(image: solidImage()))
+        store.commit(Mark(tool: .crop, points: [.init(x: 0, y: 0), .init(x: 0.5, y: 1)]))
+        let file = store.url(for: try XCTUnwrap(store.selected))
+        let cropped = try Data(contentsOf: file)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        store.undo()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        XCTAssertNotNil(store.error)
+        XCTAssertTrue(store.canUndo); XCTAssertFalse(store.canRedo)
+        XCTAssertEqual(try Data(contentsOf: file), cropped)
+
+        store.error = nil
+        store.undo()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(NSBitmapImageRep(data: try Data(contentsOf: file))?.pixelsWide, 120)
+        XCTAssertFalse(store.canUndo); XCTAssertTrue(store.canRedo)
+    }
+
     /// The image is already restored when history.json is saved, so that step counts as done.
     @MainActor func testUndoAndRedoStillMoveWhenOnlyTheHistoryCannotBeSaved() throws {
         let store = CaptureStore(root: root)
