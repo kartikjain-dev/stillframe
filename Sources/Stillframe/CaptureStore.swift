@@ -8,7 +8,7 @@ final class CaptureStore: ObservableObject {
     @Published private(set) var preferences = AppPreferences()
     @Published var items: [CaptureItem] = []
     @Published var selectedID: UUID?
-    @Published var image: NSImage?
+    @Published var image: NSImage? { didSet { pixelsID = UUID() } }
     @Published var tool: MarkTool = .arrow
     @Published var ink: Ink = .orange
     @Published var stroke: Double = 4
@@ -24,13 +24,15 @@ final class CaptureStore: ObservableObject {
     @Published var filter = "all"
     let root: URL
     let pasteboard: NSPasteboard
+    /// Changes with `image`; restoring brings the old value back, so steps that share pixels match.
+    private var pixelsID = UUID()
     private var regionPicker: RegionPicker?
     private var undoStack: [EditSnapshot] = []
     private var redoStack: [EditSnapshot] = []
     /// Set when an unreadable history.json could not be moved aside: writing would destroy it.
     private var historyWriteBlocked = false
-    /// Writes the image file that undo and redo restore. Tests replace it to fail on demand.
-    var writeRestoredImage: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+    /// Writes the image files behind crop, undo and redo. Tests replace it to fail on demand.
+    var writeImage: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
     var onCapture: (() -> Void)?
     var onBeforeCapture: (() -> Void)?
     var onShow: (() -> Void)?
@@ -99,13 +101,16 @@ final class CaptureStore: ObservableObject {
     }
     /// While history is blocked, captures, recordings and edits are kept only for this session.
     static let blockedHistoryAdvice = "Captures and recordings are still saved as files in the Stillframe folder, but they and any edits leave the library when you quit. Move or repair history.json, then reopen Stillframe."
-    func persist() {
+    /// False when history.json was not written, with `error` saying why.
+    @discardableResult
+    func persist() -> Bool {
         guard !historyWriteBlocked else {
             error = "Capture history was not saved, to keep the unreadable history.json. " + Self.blockedHistoryAdvice
-            return
+            return false
         }
         do { try JSONEncoder().encode(items).write(to: root.appendingPathComponent("history.json"), options: .atomic) }
-        catch { self.error = "Could not save capture history: \(error.localizedDescription)" }
+        catch { self.error = "Could not save capture history: \(error.localizedDescription)"; return false }
+        return true
     }
     @discardableResult
     func add(image: NSImage, title: String = "Screenshot", captureRect: CGRect? = nil) -> Bool {
@@ -177,19 +182,41 @@ final class CaptureStore: ObservableObject {
     }
     private func snapshot() -> EditSnapshot? {
         guard let image, let selected, let data = ImageRenderer.png(image) else { return nil }
-        return EditSnapshot(imageData: data, marks: selected.marks, background: selected.background, backdropSettings: selected.backdropSettings, captureRect: selected.captureRect)
+        return EditSnapshot(imageData: data, pixelsID: pixelsID, marks: selected.marks, background: selected.background, backdropSettings: selected.backdropSettings, captureRect: selected.captureRect)
+    }
+    /// Overwrites an entry's image and saves history.json with it. If history.json cannot be saved, the old
+    /// bytes go back, so image and metadata change together. While saving is blocked the change still
+    /// applies, for this session. False means neither changed.
+    private func replaceImage(at index: Int, with data: Data, changes: (inout CaptureItem) -> Void) -> Bool {
+        let previous = items[index]
+        let file = url(for: previous)
+        var original: Data?
+        do {
+            if FileManager.default.fileExists(atPath: file.path) { original = try Data(contentsOf: file) }
+            try writeImage(data, file)
+        } catch { self.error = error.localizedDescription; return false }
+        changes(&items[index])
+        if persist() || historyWriteBlocked { return true }
+        do {
+            if let original { try writeImage(original, file) } else { try FileManager.default.removeItem(at: file) }
+        } catch {
+            // The file holds the new pixels, so keep the edit that matches it; a later save records both.
+            self.error = "The image changed but capture history was not saved. Stillframe could not put the old image back: \(error.localizedDescription)"
+            return true
+        }
+        items[index] = previous
+        return false
     }
     func commit(_ mark: Mark) {
         guard let index = items.firstIndex(where: { $0.id == selectedID }), let snapshot = snapshot() else { return }
         if mark.tool == .crop {
             guard let image, let first = mark.points.first, let last = mark.points.last,
                   let cropped = ImageRenderer.crop(ImageRenderer.render(image, marks: items[index].marks), from: first, to: last),
-                  let data = ImageRenderer.png(cropped) else { return }
-            do { try data.write(to: url(for: items[index]), options: .atomic) }
-            catch { self.error = error.localizedDescription; return }
-            self.image = cropped; items[index].marks = []; items[index].captureRect = nil
-        } else { items[index].marks.append(mark) }
-        undoStack.append(snapshot); redoStack.removeAll(); revision += 1; persist()
+                  let data = ImageRenderer.png(cropped),
+                  replaceImage(at: index, with: data, changes: { $0.marks = []; $0.captureRect = nil }) else { return }
+            self.image = cropped
+        } else { items[index].marks.append(mark); persist() }
+        undoStack.append(snapshot); redoStack.removeAll(); revision += 1
     }
     func toggleBackground() {
         guard let index = items.firstIndex(where: { $0.id == selectedID }), let snapshot = snapshot() else { return }
@@ -197,11 +224,18 @@ final class CaptureStore: ObservableObject {
     }
     /// False means nothing changed, so the caller keeps its history and the step can be retried.
     private func restore(_ snapshot: EditSnapshot) -> Bool {
-        guard let index = items.firstIndex(where: { $0.id == selectedID }), let restored = NSImage(data: snapshot.imageData) else { return false }
-        do { try writeRestoredImage(snapshot.imageData, url(for: items[index])) }
-        catch { self.error = error.localizedDescription; return false }
-        image = restored; items[index].marks = snapshot.marks; items[index].background = snapshot.background; items[index].backdropSettings = snapshot.backdropSettings; items[index].captureRect = snapshot.captureRect
-        revision += 1; persist()
+        guard let index = items.firstIndex(where: { $0.id == selectedID }) else { return false }
+        let apply = { (item: inout CaptureItem) in
+            item.marks = snapshot.marks; item.background = snapshot.background
+            item.backdropSettings = snapshot.backdropSettings; item.captureRect = snapshot.captureRect
+        }
+        if snapshot.pixelsID == pixelsID { apply(&items[index]); persist() }
+        else {
+            guard let restored = NSImage(data: snapshot.imageData),
+                  replaceImage(at: index, with: snapshot.imageData, changes: apply) else { return false }
+            image = restored; pixelsID = snapshot.pixelsID
+        }
+        revision += 1
         return true
     }
     func undo() {
